@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TornCashflow
 // @namespace    torn-cashflow-ledger
-// @version      0.7.0
+// @version      0.8.0
 // @description  Running profit & loss ledger for Torn. Categorizes every money movement in/out (job, crimes, market, casino, travel, dividends, etc.) from your own API key, values item gains/losses at market price, and shows a live cashflow panel on the home page. Auto-syncs from api.torn.com on page load (hourly at most) plus a manual sync button. All data comes from api.torn.com only and is stored locally in your browser; nothing goes to third parties. TornPDA: set injection time to END.
 // @author       AeC3
 // @match        https://www.torn.com/*
@@ -39,11 +39,11 @@
   // ---------------------------------------------------------------------------
   // Config / constants
   // ---------------------------------------------------------------------------
-  const VERSION = '0.7.0'; // keep in sync with @version above
+  const VERSION = '0.8.0'; // keep in sync with @version above
   const API = 'https://api.torn.com/v2';
   // Bump when group labels / section classification change so stored movements
   // (which carry their group label) get cleared and re-backfilled cleanly.
-  const SCHEMA = 15;
+  const SCHEMA = 16;
   const DAY = 86400;
   const BACKFILL_DAYS = 30;
   const CALL_GAP_MS = 1100;       // ~55/min — leaves headroom for your other scripts on the same key
@@ -142,6 +142,11 @@
     6005: { field: 'cost', sign: -1, group: 'Rehab' },
     5555: { field: 'value', sign: -1, group: 'Subscription' },
     9071: { field: 'money_lost', sign: -1, group: 'Crime costs' },
+    // --- Bounties ---
+    // 6700 = you PLACE a bounty on someone. `cost` is the full amount you pay
+    // (reward + fee); bounty_reward is a subset of it, so only `cost` is counted.
+    // Confirmed dump: {target, quantity, bounty_reward, cost, reason}.
+    6700: { field: 'cost', sign: -1, group: 'Bounties' },
     // --- Item finds / transfers (valued at market) ---
     7011: { kind: 'item', sign: +1, group: 'Item finds', items: d => d.item },
     4103: { kind: 'item', sign: +1, group: 'Items received', items: d => d.items },
@@ -439,13 +444,16 @@
     'Dividends (items)': 'earn', 'Property rent': 'earn', 'Item finds': 'earn',
     'Bazaar sell': 'earn', 'Trades (in)': 'earn', 'Points market sold': 'earn',
     'Missions': 'earn', 'Faction payday': 'earn', 'Property sell': 'earn',
+    // Money received from another player counts as profit per user decision
+    // (note: 'Money sent' stays a transfer, so outgoing gifts are not a loss).
+    'Money received': 'earn',
     'Education': 'spend', 'Rehab': 'spend', 'Subscription': 'spend',
     'Item market': 'spend', 'Shops': 'spend', 'Bazaar buy': 'spend',
     'Travel goods': 'spend', 'Points market bought': 'spend', 'Trades (out)': 'spend',
     'Property upkeep': 'spend', 'Crime costs': 'spend', 'Mugged by others': 'spend',
-    'Racing upgrades': 'spend',
+    'Racing upgrades': 'spend', 'Bounties': 'spend',
     'Bank interest': 'earn', 'Offshore interest': 'earn',
-    'Faction vault (own money)': 'transfer', 'Money sent': 'transfer', 'Money received': 'transfer',
+    'Faction vault (own money)': 'transfer', 'Money sent': 'transfer',
     'Items received': 'transfer', 'Items sent': 'transfer',
     'Stock buy/sell': 'transfer', 'Faction give (sent)': 'transfer',
     'Faction payday (sent)': 'transfer',
