@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TornCashflow
 // @namespace    torn-cashflow-ledger
-// @version      0.8.0
+// @version      0.9.0
 // @description  Running profit & loss ledger for Torn. Categorizes every money movement in/out (job, crimes, market, casino, travel, dividends, etc.) from your own API key, values item gains/losses at market price, and shows a live cashflow panel on the home page. Auto-syncs from api.torn.com on page load (hourly at most) plus a manual sync button. All data comes from api.torn.com only and is stored locally in your browser; nothing goes to third parties. TornPDA: set injection time to END.
 // @author       AeC3
 // @match        https://www.torn.com/*
@@ -39,7 +39,7 @@
   // ---------------------------------------------------------------------------
   // Config / constants
   // ---------------------------------------------------------------------------
-  const VERSION = '0.8.0'; // keep in sync with @version above
+  const VERSION = '0.9.0'; // keep in sync with @version above
   const API = 'https://api.torn.com/v2';
   // Bump when group labels / section classification change so stored movements
   // (which carry their group label) get cleared and re-backfilled cleanly.
@@ -567,6 +567,7 @@
     { label: '30 days', sec: 30 * DAY },
   ];
   let activePeriod = 2;
+  let editingKey = false; // true while the API-key editor is open (footer "Edit key")
 
   function fmt(n) {
     const neg = n < 0;
@@ -673,19 +674,33 @@
     const hasKey = !!store.get('apikey', '');
     const sync = store.get('sync', {});
 
-    if (!hasKey) {
+    if (!hasKey || editingKey) {
+      const curKey = store.get('apikey', '');
       panel.innerHTML = `
         <div id="tcf-head"><span class="tcf-title">TornCashflow</span><span>v${VERSION}</span></div>
         <div id="tcf-body">
-          <div>Enter your Torn API key (reads log/money/networth only):</div>
+          <div>${editingKey ? 'Edit your' : 'Enter your'} Torn API key (reads log/money/networth only):</div>
           <input id="tcf-key" type="text" placeholder="API key" />
-          <button id="tcf-save" style="width:100%;padding:6px;background:#3a5a3a;color:#fff;border:1px solid #5ec46a;border-radius:4px;cursor:pointer">Save & sync</button>
+          <button id="tcf-save" style="width:100%;padding:6px;background:#3a5a3a;color:#fff;border:1px solid #5ec46a;border-radius:4px;cursor:pointer">${editingKey ? 'Save key' : 'Save & sync'}</button>
+          ${editingKey ? '<button id="tcf-cancel" style="width:100%;padding:6px;margin-top:6px;background:#333;color:#ccc;border:1px solid #555;border-radius:4px;cursor:pointer">Cancel</button>' : ''}
           <div class="tcf-note">The key is stored only locally in your browser. Data is fetched only from api.torn.com.</div>
         </div>`;
+      // Pre-fill the current key via the DOM property (not the HTML value attribute)
+      // so a key with any special char can never break the markup.
+      const keyInput = document.getElementById('tcf-key');
+      if (editingKey && curKey) keyInput.value = curKey;
       document.getElementById('tcf-save').onclick = () => {
-        const v = document.getElementById('tcf-key').value.trim();
-        if (v) { store.set('apikey', v); render(); runSync().then(render); }
+        const v = keyInput.value.trim();
+        if (!v) return;
+        const changed = v !== curKey;
+        editingKey = false;
+        store.set('apikey', v);
+        render();
+        // Only resync when the key actually changed (first-time save always does).
+        if (changed) runSync().then(render);
       };
+      const cancelBtn = document.getElementById('tcf-cancel');
+      if (cancelBtn) cancelBtn.onclick = () => { editingKey = false; render(); };
       return;
     }
 
@@ -778,6 +793,7 @@
         ${umSection}
       </div>
       <div id="tcf-foot">
+        <button id="tcf-editkey">Edit key</button>
         <button id="tcf-sync">${syncing ? 'Syncing…' : 'Sync now'}</button>
         <span>Last: ${lastRun}</span>
       </div>`;
@@ -795,6 +811,12 @@
       if (syncing) return;
       render();
       runSync().then(render).catch(err => { alert('TornCashflow: ' + err.message); render(); });
+    };
+    const editKeyBtn = document.getElementById('tcf-editkey');
+    if (editKeyBtn) editKeyBtn.onclick = (e) => {
+      e.stopPropagation();
+      editingKey = true;
+      render();
     };
     panel.querySelectorAll('.tcf-copy').forEach(btn => {
       btn.onclick = (e) => {
