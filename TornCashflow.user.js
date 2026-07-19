@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TornCashflow
 // @namespace    torn-cashflow-ledger
-// @version      0.9.0
+// @version      0.9.1
 // @description  Running profit & loss ledger for Torn. Categorizes every money movement in/out (job, crimes, market, casino, travel, dividends, etc.) from your own API key, values item gains/losses at market price, and shows a live cashflow panel on the home page. Auto-syncs from api.torn.com on page load (hourly at most) plus a manual sync button. All data comes from api.torn.com only and is stored locally in your browser; nothing goes to third parties. TornPDA: set injection time to END.
 // @author       AeC3
 // @match        https://www.torn.com/*
@@ -39,11 +39,11 @@
   // ---------------------------------------------------------------------------
   // Config / constants
   // ---------------------------------------------------------------------------
-  const VERSION = '0.9.0'; // keep in sync with @version above
+  const VERSION = '0.9.1'; // keep in sync with @version above
   const API = 'https://api.torn.com/v2';
   // Bump when group labels / section classification change so stored movements
   // (which carry their group label) get cleared and re-backfilled cleanly.
-  const SCHEMA = 16;
+  const SCHEMA = 17;
   const DAY = 86400;
   const BACKFILL_DAYS = 30;
   const CALL_GAP_MS = 1100;       // ~55/min — leaves headroom for your other scripts on the same key
@@ -67,6 +67,9 @@
     // 9056 = a specific crime success (skimming "sell card details") that carries
     // its own money_gained. Confirmed dump: {crime_action, money_gained, ...}.
     9056: { field: 'money_gained', sign: +1, group: 'Crimes' },
+    // 9052 = crime success "selling counterfeit DVDs" (bootlegging); carries its
+    // own money_gained. Confirmed dump: {crime_action, outcome, nerve, dvds, money_gained}.
+    9052: { field: 'money_gained', sign: +1, group: 'Crimes' },
     9020: { kind: 'item', sign: +1, group: 'Crime loot', items: d => d.items_gained },
     // --- Attacking ---
     8155: { field: 'money_mugged', sign: +1, group: 'Mugging' },         // YOU mug someone (gain)
@@ -78,6 +81,12 @@
     //     high-low's pot mechanic), not by per-logtype rules here. ---
     // --- Markets: buy = expense, sell = income ---
     1112: { field: 'cost_total', sign: -1, group: 'Item market' },
+    // 1113 = item market SELL (income). cost_total is the seller's NET proceeds
+    // (gross cost_each minus the market fee — dump: cost_each 11291 − fee 565 =
+    // cost_total 10726). Confirmed dump: {buyer, anonymous, items:[{id,qty}],
+    // cost_each, fee, cost_total}. Mirrors the 1112 buy (both count as cash, like
+    // Bazaar/Points buy+sell already do).
+    1113: { field: 'cost_total', sign: +1, group: 'Item market sell' },
     1225: { field: 'cost_total', sign: -1, group: 'Bazaar buy' },
     1226: { field: 'cost_total', sign: +1, group: 'Bazaar sell' },
     4200: { field: 'cost_total', sign: -1, group: 'Shops' },
@@ -94,6 +103,9 @@
     4810: { field: 'money', sign: +1, group: 'Money received' },
     // --- Job / company ---
     6221: { field: 'pay', sign: +1, group: 'Job pay' },
+    // 6509 = a company special that pays money out to you. Confirmed dump:
+    // {special_used, job_points_used, job_points, money_gained}.
+    6509: { field: 'money_gained', sign: +1, group: 'Company special' },
     // --- Faction ---
     // 6736 = withdrawing your OWN money back out of the faction vault (already
     // in your net worth) — a pure internal move, not income. Only OC payouts
@@ -444,6 +456,7 @@
     'Dividends (items)': 'earn', 'Property rent': 'earn', 'Item finds': 'earn',
     'Bazaar sell': 'earn', 'Trades (in)': 'earn', 'Points market sold': 'earn',
     'Missions': 'earn', 'Faction payday': 'earn', 'Property sell': 'earn',
+    'Item market sell': 'earn', 'Company special': 'earn',
     // Money received from another player counts as profit per user decision
     // (note: 'Money sent' stays a transfer, so outgoing gifts are not a loss).
     'Money received': 'earn',
