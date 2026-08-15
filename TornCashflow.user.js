@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TornCashflow
 // @namespace    torn-cashflow-ledger
-// @version      0.9.1
+// @version      0.10.0
 // @description  Running profit & loss ledger for Torn. Categorizes every money movement in/out (job, crimes, market, casino, travel, dividends, etc.) from your own API key, values item gains/losses at market price, and shows a live cashflow panel on the home page. Auto-syncs from api.torn.com on page load (hourly at most) plus a manual sync button. All data comes from api.torn.com only and is stored locally in your browser; nothing goes to third parties. TornPDA: set injection time to END.
 // @author       AeC3
 // @match        https://www.torn.com/*
@@ -39,11 +39,13 @@
   // ---------------------------------------------------------------------------
   // Config / constants
   // ---------------------------------------------------------------------------
-  const VERSION = '0.9.1'; // keep in sync with @version above
+  const VERSION = '0.10.0'; // keep in sync with @version above
   const API = 'https://api.torn.com/v2';
-  // Bump when group labels / section classification change so stored movements
-  // (which carry their group label) get cleared and re-backfilled cleanly.
-  const SCHEMA = 17;
+  // Bump when group labels / section classification change, OR when new logtypes
+  // are mapped, so stored movements (which carry their group label) get cleared
+  // and re-backfilled cleanly — otherwise the newly mapped types are only counted
+  // going forward and the existing 30-day window stays wrong.
+  const SCHEMA = 18;
   const DAY = 86400;
   const BACKFILL_DAYS = 30;
   const CALL_GAP_MS = 1100;       // ~55/min — leaves headroom for your other scripts on the same key
@@ -70,6 +72,18 @@
     // 9052 = crime success "selling counterfeit DVDs" (bootlegging); carries its
     // own money_gained. Confirmed dump: {crime_action, outcome, nerve, dvds, money_gained}.
     9052: { field: 'money_gained', sign: +1, group: 'Crimes' },
+    // 9030 = "Crime success money paid": a hustling crime you lost the wager on
+    // (crime_action "losing Cornhole" / "losing on Shell Game"). money_lost is
+    // the cash out; `outcome` is an outcome id, NOT an amount (a 9052 dump shows
+    // money_gained 297 next to outcome 1392, so the two are unrelated). Confirmed
+    // dump: {crime_action, outcome, nerve, money_lost, unique}.
+    9030: { field: 'money_lost', sign: -1, group: 'Crime costs' },
+    // Crimes 1.0 / other crime outcomes that carry their own cash field. All
+    // confirmed against real log rows; `outcome` is an id in every one of them.
+    5720: { field: 'money_gained', sign: +1, group: 'Crimes' },      // Crime success money gain {crime, money_gained, nerve}
+    5715: { field: 'money_lost', sign: -1, group: 'Crime costs' },   // Crime fail money loss {crime, money_lost, nerve}
+    9165: { field: 'money_lost', sign: -1, group: 'Crime costs' },   // Crime critical fail money loss {crime_action, money_lost, nerve, outcome}
+    9053: { field: 'money_lost', sign: -1, group: 'Crime costs' },   // Crime success bootlegging online store money paid {crime_action, money_lost, nerve, outcome, progress}
     9020: { kind: 'item', sign: +1, group: 'Crime loot', items: d => d.items_gained },
     // --- Attacking ---
     8155: { field: 'money_mugged', sign: +1, group: 'Mugging' },         // YOU mug someone (gain)
@@ -87,8 +101,30 @@
     // cost_each, fee, cost_total}. Mirrors the 1112 buy (both count as cash, like
     // Bazaar/Points buy+sell already do).
     1113: { field: 'cost_total', sign: +1, group: 'Item market sell' },
+    // Retired market/bazaar logtypes (Torn's "(old)"/"(legacy)" ids). These are
+    // DEFENSIVE ONLY and are expected never to fire: the sync window is always
+    // the last BACKFILL_DAYS days (cutoff = now - 30d), and Torn stopped emitting
+    // these ids in 2023/2024, so no live 30-day window can contain them. Kept so
+    // that a re-emitted id lands in the right bucket instead of the uncategorized
+    // panel; the field semantics below are recorded from real historical rows.
+    // 1103/1104 log ONE row per unit (no qty field on 1104; 1103 never carries
+    // qty>1 in 6,394 real rows), and 1104's `cost` is the GROSS sale price — the
+    // 3% fee is charged up front by 1100 instead. Verified pair: 1100 {price:500,
+    // quantity:1, fee:15} followed 52s later by 1104 {cost:500}.
+    1103: { field: 'cost', sign: -1, group: 'Item market' },
+    1104: { field: 'cost', sign: +1, group: 'Item market sell' },
+    // 1100's listing fee is NOT double-counted against 1113's net proceeds: the
+    // old and new markets use different ids and never overlap in time (1100/1104
+    // ran 2023-02-19..2023-04-23; the current market's own add id 1110 starts
+    // 2024-12-28 alongside 1113). 1110 carries no fee field at all — the current
+    // market charges at sale time, which is exactly why 1113's cost_total is net.
+    1100: { field: 'fee', sign: -1, group: 'Item market fees' },
     1225: { field: 'cost_total', sign: -1, group: 'Bazaar buy' },
     1226: { field: 'cost_total', sign: +1, group: 'Bazaar sell' },
+    // Legacy bazaar; same cost_total semantics as 1225/1226. Confirmed dump:
+    // {cost_each, cost_total, item, quantity, seller|buyer}.
+    1220: { field: 'cost_total', sign: -1, group: 'Bazaar buy' },
+    1221: { field: 'cost_total', sign: +1, group: 'Bazaar sell' },
     4200: { field: 'cost_total', sign: -1, group: 'Shops' },
     4201: { field: 'cost_total', sign: -1, group: 'Travel goods' },
     5010: { field: 'cost_total', sign: -1, group: 'Points market bought' },
@@ -102,10 +138,18 @@
     4800: { field: 'money', sign: -1, group: 'Money sent' },
     4810: { field: 'money', sign: +1, group: 'Money received' },
     // --- Job / company ---
+    // 6220 = city-job pay, 6221 = company employee pay (official titles from
+    // /v2/torn/logtypes). Both are wages, so both land in the Job pay group.
+    // 6220 confirmed dump: {job, job_points, pay, working_stats_received}.
+    6220: { field: 'pay', sign: +1, group: 'Job pay' },
     6221: { field: 'pay', sign: +1, group: 'Job pay' },
     // 6509 = a company special that pays money out to you. Confirmed dump:
     // {special_used, job_points_used, job_points, money_gained}.
     6509: { field: 'money_gained', sign: +1, group: 'Company special' },
+    // 6404 = a CITY-job special that pays out (6509 is the company equivalent).
+    // Confirmed dump: {special_used:"Steal cash (Grocer)", job_points_used,
+    // job_points, money_gained}.
+    6404: { field: 'money_gained', sign: +1, group: 'Job special' },
     // --- Faction ---
     // 6736 = withdrawing your OWN money back out of the faction vault (already
     // in your net worth) — a pure internal move, not income. Only OC payouts
@@ -145,6 +189,37 @@
     // 5928 = selling a property. Counted as profit (earn) per user. Confirmed
     // dump: {property, property_id, cost, buyer, ...}; `cost` = sale proceeds.
     5928: { field: 'cost', sign: +1, group: 'Property sell' },
+    // 5927 = buying a property, the mirror of 5928. Since the sale side counts as
+    // profit (user decision), the purchase side must count as a cost or the pair
+    // would inflate profit. Confirmed dump: {property, property_id, cost, happy,
+    // seller} (seller -1 = bought from the estate agent, not a player).
+    5927: { field: 'cost', sign: -1, group: 'Property buy' },
+    // 5900 = paying for a property upgrade. Confirmed dump: {property,
+    // property_id, cost, happy, upgrades:[name]}.
+    5900: { field: 'cost', sign: -1, group: 'Property upgrades' },
+    // --- Travel ---
+    // 6001 = the flight fee itself (separate from 4201 goods bought abroad).
+    // Confirmed dump: {cost}.
+    6001: { field: 'cost', sign: -1, group: 'Travel fees' },
+    // 6015 = fortune teller, a paid service abroad. Confirmed dump: {cost, percentage}.
+    6015: { field: 'cost', sign: -1, group: 'Fortune teller' },
+    // 6020 = a hunting session: you pay `cost` and earn `income` in the same
+    // entry, so only the net is a real movement. Confirmed dump: {cost:500,
+    // income:0..850, hunting_skill, hunting_skill_gain, session_type}. The net
+    // goes BOTH ways in real data (22 of 84 sessions profited), which is why
+    // 'Hunting' is a NET_GROUP rather than a fixed earn/spend group.
+    6020: { kind: 'compute', compute: d => (Number(d.income) || 0) - (Number(d.cost) || 0), group: 'Hunting' },
+    // 5461/5460 = the two halves of one cashier's check passing through your own
+    // hands (every 5461 in the sample is followed ~24h later by a 5460 for the
+    // exact same `amount`). Booked as an equal-and-opposite TRANSFER pair so they
+    // net to zero in profit but stay visible in the ledger. UNVERIFIED edge case:
+    // a check GIFTED by another player would be real income, and the payload
+    // carries no sender id to tell that apart — it will show up here as a
+    // transfer instead of as earnings. The pair only nets to zero when both halves
+    // sit inside the selected period, so a check straddling the window edge shows
+    // a lone +/- row under Transfers. Profit is unaffected either way.
+    5461: { field: 'amount', sign: +1, group: 'Cashiers check' },
+    5460: { field: 'amount', sign: -1, group: 'Cashiers check' },
     // --- Missions ---
     7815: { field: 'money', sign: +1, group: 'Missions' }, // credits reward not counted
     // --- Racing ---
@@ -294,7 +369,10 @@
   // 4480/4481 = the OTHER user adding/removing money in the trade (not yours).
   // 5521 = stock merge; its `amount` is a share count, not cash, so it would
   // otherwise be mis-flagged as an unmapped money type.
-  const IGNORE_IDS = new Set([4442, 4443, 4480, 4481, 8166, 5451, 5521]);
+  // 5371 "Bail receive" = SOMEONE ELSE bailed you out; `cost` is their money, not
+  // yours (every `bailer` in the sample is a different player id), and you
+  // receive no cash — only your freedom.
+  const IGNORE_IDS = new Set([4442, 4443, 4480, 4481, 8166, 5451, 5521, 5371]);
 
   // Track unmapped logtypes that actually carry a cash field, so they're
   // surfaced (never silently dropped) and can be classified later.
@@ -447,16 +525,26 @@
   //   spend    = genuine value consumed (counts toward profit, negative)
   //   transfer = value just MOVED, not created/destroyed — EXCLUDED from profit.
   //              Covers player<->player money, your own faction-balance payouts,
-  //              and cash<->asset conversions (all item/market/bazaar/points
-  //              buying AND selling). Trading profit shows up in net-worth delta
-  //              instead, so counting either side here would over/understate.
+  //              cashier's checks, and item movements that are pure custody
+  //              changes (items sent/received, stock buy/sell principal).
+  //              NOTE: market/bazaar/points BUYING and SELLING are deliberately
+  //              earn/spend, not transfer — each side is booked at its cash value
+  //              so a trader's margin falls out of the two. Do not "fix" a new
+  //              market logtype to transfer on the assumption stated here before.
+  //
+  // Groups whose net legitimately swings either way (one log entry carrying both
+  // a cost and an income) are listed in NET_GROUPS instead and are placed by the
+  // SIGN of their aggregate, so a profitable period never renders a positive
+  // number inside the spend list.
   const GROUP_SECTION = {
     'Crimes': 'earn', 'Crime loot': 'earn', 'Mugging': 'earn',
+    // 'Casino' is shadowed by NET_GROUPS below (kept as the fallback if it is
+    // ever removed from that set).
     'Casino': 'earn', 'Job pay': 'earn', 'Faction payout': 'earn', 'Dividends': 'earn',
     'Dividends (items)': 'earn', 'Property rent': 'earn', 'Item finds': 'earn',
     'Bazaar sell': 'earn', 'Trades (in)': 'earn', 'Points market sold': 'earn',
     'Missions': 'earn', 'Faction payday': 'earn', 'Property sell': 'earn',
-    'Item market sell': 'earn', 'Company special': 'earn',
+    'Item market sell': 'earn', 'Company special': 'earn', 'Job special': 'earn',
     // Money received from another player counts as profit per user decision
     // (note: 'Money sent' stays a transfer, so outgoing gifts are not a loss).
     'Money received': 'earn',
@@ -465,12 +553,25 @@
     'Travel goods': 'spend', 'Points market bought': 'spend', 'Trades (out)': 'spend',
     'Property upkeep': 'spend', 'Crime costs': 'spend', 'Mugged by others': 'spend',
     'Racing upgrades': 'spend', 'Bounties': 'spend',
+    'Travel fees': 'spend', 'Fortune teller': 'spend',
+    'Property buy': 'spend', 'Property upgrades': 'spend',
+    'Item market fees': 'spend',
+    'Cashiers check': 'transfer',
     'Bank interest': 'earn', 'Offshore interest': 'earn',
     'Faction vault (own money)': 'transfer', 'Money sent': 'transfer',
     'Items received': 'transfer', 'Items sent': 'transfer',
     'Stock buy/sell': 'transfer', 'Faction give (sent)': 'transfer',
     'Faction payday (sent)': 'transfer',
   };
+
+  // Groups placed by the sign of their aggregate rather than by a fixed section,
+  // because they net a cost against an income and genuinely land on both sides:
+  //   Hunting — 6020 nets income - cost per entry (22 of 84 real sessions profited).
+  //   Casino  — casinoNet() already nets bet against winnings, so a losing period
+  //             used to render as a large NEGATIVE number inside the earn list
+  //             (-416M over one real account's full history). Profit is unchanged
+  //             either way; only which list it appears in.
+  const NET_GROUPS = new Set(['Hunting', 'Casino']);
 
   function aggregate(periodSec) {
     const now = Math.floor(Date.now() / 1000);
@@ -498,7 +599,7 @@
     const sections = { earn: [], spend: [], transfer: [] };
     const sums = { earn: 0, spend: 0, transfer: 0 };
     for (const [g, net] of Object.entries(groups)) {
-      const sec = GROUP_SECTION[g] || 'transfer';
+      const sec = NET_GROUPS.has(g) ? (net >= 0 ? 'earn' : 'spend') : (GROUP_SECTION[g] || 'transfer');
       sections[sec].push([g, net]);
       sums[sec] += net;
     }
