@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TornCashflow
 // @namespace    torn-cashflow-ledger
-// @version      0.10.0
+// @version      0.10.1
 // @description  Running profit & loss ledger for Torn. Categorizes every money movement in/out (job, crimes, market, casino, travel, dividends, etc.) from your own API key, values item gains/losses at market price, and shows a live cashflow panel on the home page. Auto-syncs from api.torn.com on page load (hourly at most) plus a manual sync button. All data comes from api.torn.com only and is stored locally in your browser; nothing goes to third parties. TornPDA: set injection time to END.
 // @author       AeC3
 // @match        https://www.torn.com/*
@@ -39,7 +39,7 @@
   // ---------------------------------------------------------------------------
   // Config / constants
   // ---------------------------------------------------------------------------
-  const VERSION = '0.10.0'; // keep in sync with @version above
+  const VERSION = '0.10.1'; // keep in sync with @version above
   const API = 'https://api.torn.com/v2';
   // Bump when group labels / section classification change, OR when new logtypes
   // are mapped, so stored movements (which carry their group label) get cleared
@@ -402,6 +402,20 @@
   // ---------------------------------------------------------------------------
   let syncing = false;
   let syncProgress = 0; // 0..1 fraction of the 30-day window backfilled
+  // Why the last sync failed, or null when the stored movements are current.
+  // In memory only: a persisted error would outlive the condition behind it and
+  // keep accusing a key that has since been fixed. The panel needs it so a failed
+  // sync reads as "this is stale, and here is why" rather than as fresh data.
+  let syncError = null;
+
+  // Strip the API key out of anything on its way to the screen. The key travels
+  // in the query string and some engines quote the failing URL back in the error
+  // text, which would then be rendered into the panel for a screenshot to leak.
+  function redactKey(text) {
+    const key = store.get('apikey', '');
+    const msg = String(text);
+    return key ? msg.split(key).join('[key]') : msg;
+  }
 
   function updateSyncBar() {
     const bar = document.getElementById('tcf-bar');
@@ -481,6 +495,12 @@
       await refreshBankProfit();
       // Refresh item prices opportunistically.
       try { await getItemPrices(); } catch (e) {}
+      syncError = null;
+    } catch (e) {
+      // Recorded AND rethrown: the manual button still reports it its own way,
+      // while the panel gets something to show for the paths that do not.
+      syncError = redactKey((e && e.message) ? e.message : e);
+      throw e;
     } finally {
       syncing = false;
     }
@@ -910,6 +930,7 @@
         <button id="tcf-editkey">Edit key</button>
         <button id="tcf-sync">${syncing ? 'Syncing…' : 'Sync now'}</button>
         <span>Last: ${lastRun}</span>
+        ${syncError ? `<span style="color:#e0a85e">⚠ Sync failed: ${esc(syncError)}${sync.lastRun ? ' — figures below are from the last successful sync.' : ''}</span>` : ''}
       </div>`;
 
     document.getElementById('tcf-head').onclick = () => {
@@ -959,7 +980,9 @@
     const now = Math.floor(Date.now() / 1000);
     const schemaChanged = store.get('schema', 0) !== SCHEMA;
     if (store.get('apikey', '') && (schemaChanged || !sync.lastRun || now - sync.lastRun > 3600)) {
-      runSync().then(render).catch(() => {});
+      // Paint the failure instead of discarding it — this is the auto-sync path,
+      // so there is no click for the user to tie a silent no-op to.
+      runSync().then(render).catch(() => render());
     }
     // The home page is a React SPA: the content host may mount after us, and
     // re-renders can drop our panel. Re-mount if it ever goes missing.
