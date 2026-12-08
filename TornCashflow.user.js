@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TornCashflow
 // @namespace    torn-cashflow-ledger
-// @version      0.10.1
+// @version      0.10.2
 // @description  Running profit & loss ledger for Torn. Categorizes every money movement in/out (job, crimes, market, casino, travel, dividends, etc.) from your own API key, values item gains/losses at market price, and shows a live cashflow panel on the home page. Auto-syncs from api.torn.com on page load (hourly at most) plus a manual sync button. All data comes from api.torn.com only and is stored locally in your browser; nothing goes to third parties. TornPDA: set injection time to END.
 // @author       AeC3
 // @match        https://www.torn.com/*
@@ -39,7 +39,23 @@
   // ---------------------------------------------------------------------------
   // Config / constants
   // ---------------------------------------------------------------------------
-  const VERSION = '0.10.1'; // keep in sync with @version above
+  const VERSION = '0.10.2'; // keep in sync with @version above
+
+  // Torn's API page requires every tool that takes a key to show this table "clearly and
+  // visibly" (data storage, data sharing, purpose, key storage & sharing, key access level).
+  // Shown in the key entry panel, the only place a key is entered.
+  function tosTableHtml() {
+    const rows = [
+      ['Data storage', 'Only in this browser: your ledger of money movements, net worth snapshots, bank status, item price cache and settings. Nothing is stored on any server.'],
+      ['Data sharing', 'None. Nothing is sent anywhere except the key requests to api.torn.com.'],
+      ['Purpose of use', 'Personal tool: a running profit & loss ledger of your own money movements.'],
+      ['Key storage & sharing', 'Stored only in this browser (userscript storage), never shown or sent anywhere except api.torn.com.'],
+      ['Key access level', 'Full Access (reads your log, plus money and networth).'],
+    ];
+    return '<div class="tcf-tos"><div class="tcf-tos-h">Torn API ToS — how TornCashflow uses your key</div>' +
+      rows.map(([label, text]) => '<div class="tcf-tos-r"><b>' + label + '</b><span>' + text + '</span></div>').join('') +
+      '</div>';
+  }
   const API = 'https://api.torn.com/v2';
   // Bump when group labels / section classification change, OR when new logtypes
   // are mapped, so stored movements (which carry their group label) get cleared
@@ -759,6 +775,11 @@
         border:1px solid #444;border-radius:4px;margin:6px 0}
       .tcf-collapsed #tcf-body,.tcf-collapsed #tcf-foot{display:none}
       .tcf-note{color:#888;font-size:10px;margin-top:6px}
+      .tcf-tos{margin-top:8px;border-top:1px solid #444;font-size:10px;line-height:1.4}
+      .tcf-tos-h{color:#ccc;font-weight:bold;padding:4px 0}
+      .tcf-tos-r{padding:3px 0;border-top:1px solid #333}
+      .tcf-tos-r b{display:block;color:#ccc}
+      .tcf-tos-r span{color:#888}
       .tcf-raw{width:100%;box-sizing:border-box;background:#111;color:#9c9;border:1px solid #444;
         border-radius:4px;font:10px/1.3 monospace;margin:2px 0;padding:4px;resize:vertical}
       .tcf-copy{background:#2e2e2e;color:#ccc;border:1px solid #444;border-radius:4px;
@@ -818,6 +839,7 @@
           <button id="tcf-save" style="width:100%;padding:6px;background:#3a5a3a;color:#fff;border:1px solid #5ec46a;border-radius:4px;cursor:pointer">${editingKey ? 'Save key' : 'Save & sync'}</button>
           ${editingKey ? '<button id="tcf-cancel" style="width:100%;padding:6px;margin-top:6px;background:#333;color:#ccc;border:1px solid #555;border-radius:4px;cursor:pointer">Cancel</button>' : ''}
           <div class="tcf-note">The key is stored only locally in your browser. Data is fetched only from api.torn.com.</div>
+          ${tosTableHtml()}
         </div>`;
       // Pre-fill the current key via the DOM property (not the HTML value attribute)
       // so a key with any special char can never break the markup.
